@@ -1,0 +1,101 @@
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: api-gateway
+  reactor:
+    # Trace and MDC follow the request across Reactor's thread hops (log lines carry the trace id)
+    context-propagation: auto
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Tokens are issued by Keycloak (realm "tourledger", compose port 8180). The signing keys come from the realm
+          # JWKS (cached, refreshed on an unknown key id); iss, exp/nbf and aud are checked on every request.
+          issuer-uri: ${KEYCLOAK_ISSUER:http://localhost:8180/realms/tourledger}
+          jwk-set-uri: ${KEYCLOAK_JWKS:http://localhost:8180/realms/tourledger/protocol/openid-connect/certs}
+          audiences: tourledger-api
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      # Fail fast: the limiter fails OPEN, so a slow or dead Redis must cost milliseconds, not seconds per request.
+      timeout: 250ms
+      connect-timeout: 250ms
+  cloud:
+    gateway:
+      server:
+        webflux:
+          # Only public, customer-facing APIs are routed. supplier-service, notification-service and the PSP
+          # simulator stay private. Security rules per path: security/SecurityConfig.
+          routes:
+            # Booking writes (book, cancel) are the expensive calls (saga, suppliers, payments): a tighter bucket.
+            - id: booking-writes
+              uri: ${BOOKING_SERVICE_URL:http://localhost:8101}
+              order: 0
+              predicates:
+                - Path=/api/v1/bookings/**
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${tourledger.gateway.rate-limit.writes.replenish-rate:2}
+                    redis-rate-limiter.burstCapacity: ${tourledger.gateway.rate-limit.writes.burst-capacity:10}
+            - id: bookings
+              uri: ${BOOKING_SERVICE_URL:http://localhost:8101}
+              order: 1
+              predicates:
+                - Path=/api/v1/tours/**,/api/v1/bookings/**,/api/v1/admin/sagas/**
+              filters: &read-limit
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${tourledger.gateway.rate-limit.reads.replenish-rate:20}
+                    redis-rate-limiter.burstCapacity: ${tourledger.gateway.rate-limit.reads.burst-capacity:40}
+            - id: payments
+              uri: ${PAYMENT_SERVICE_URL:http://localhost:8103}
+              order: 1
+              predicates:
+                - Path=/api/v1/payments/**
+              filters: *read-limit
+            # ledger-service serves /api/v1/accounts, /payables, ... ; the gateway publishes them under /api/v1/ledger
+            - id: ledger
+              uri: ${LEDGER_SERVICE_URL:http://localhost:8104}
+              order: 1
+              predicates:
+                - Path=/api/v1/ledger/**
+              filters:
+                - RewritePath=/api/v1/ledger/(?<rest>.*), /api/v1/$\{rest}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${tourledger.gateway.rate-limit.reads.replenish-rate:20}
+                    redis-rate-limiter.burstCapacity: ${tourledger.gateway.rate-limit.reads.burst-capacity:40}
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 10s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus,gateway
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  observations:
+    enable:
+      # Spring Security emits ~6 spans per request (each filter chain stage); the request span is enough here
+      spring.security: false
+  health:
+    # The rate limiter fails open, so Redis being down must not take the gateway out of the load balancer.
+    redis:
+      enabled: false
+
+info:
+  service:
+    description: Edge of TourLedger. Validates Keycloak JWTs, rate-limits per customer (Redis), propagates identity and correlation ids.
