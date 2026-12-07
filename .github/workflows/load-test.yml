@@ -1,0 +1,137 @@
+# The Phase 7 performance and chaos suite on a machine big enough for it (ADR-0020, ADR-0021). Manual only: it
+# takes an hour or more, and its result is a report, not a merge gate. Results are uploaded as an artifact and the
+# pass/fail lines appear in the run summary; copy the numbers into docs/performance-and-chaos.md.
+name: Load and chaos
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label (needs ~12 GB RAM for the full-size platform)
+        default: ubuntu-latest
+        type: string
+      accept_rate:
+        description: Booking requests per second for the accept scenario
+        default: "1000"
+        type: string
+      accept_duration:
+        default: 60s
+        type: string
+      saga_rate:
+        description: Bookings per second for the saga scenario
+        default: "50"
+        type: string
+      saga_duration:
+        default: 3m
+        type: string
+      chaos:
+        description: Also run the seven chaos experiments
+        default: true
+        type: boolean
+      chaos_rate:
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-test
+  cancel-in-progress: false
+
+jobs:
+  load:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    env:
+      ENV_FILE: ""                # full-size heaps and memory limits, not the laptop sizing of lean.env
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Package
+        run: bash ./mvnw -B -ntp -DskipTests package
+
+      - name: Machine
+        run: |
+          nproc; free -h; docker version --format 'Docker {{.Server.Version}}'
+          {
+            echo "### Machine"
+            echo '```'
+            echo "$(nproc) vCPU"; free -h | head -2
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start the platform
+        run: |
+          # k6 and the invariant checker run as non-root users and write their reports into this bind mount.
+          mkdir -p load-tests/results && chmod 777 load-tests/results
+          docker compose --profile apps --profile tools build
+          docker compose --profile apps up -d --wait --wait-timeout 600 \
+            booking-service supplier-service payment-service ledger-service notification-service
+          docker compose --profile apps run --rm debezium-init
+          for c in booking-outbox payment-outbox ledger-outbox; do
+            curl -sf "localhost:8083/connectors/$c/status" | grep -q '"state":"RUNNING"' || { echo "$c not running"; exit 1; }
+          done
+
+      - name: Accept scenario
+        id: accept
+        continue-on-error: true
+        run: bash load-tests/run-load.sh accept "${{ inputs.accept_rate }}" "${{ inputs.accept_duration }}"
+
+      - name: Saga scenario
+        id: saga
+        continue-on-error: true
+        run: bash load-tests/run-load.sh saga "${{ inputs.saga_rate }}" "${{ inputs.saga_duration }}"
+
+      - name: Chaos experiments
+        id: chaos
+        if: ${{ inputs.chaos }}
+        continue-on-error: true
+        run: bash load-tests/chaos/run-all.sh "${{ inputs.chaos_rate }}" 3m
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Results"
+            echo "| Step | Outcome |"
+            echo "|---|---|"
+            echo "| accept (${{ inputs.accept_rate }}/s, ${{ inputs.accept_duration }}) | ${{ steps.accept.outcome }} |"
+            echo "| saga (${{ inputs.saga_rate }}/s, ${{ inputs.saga_duration }}) | ${{ steps.saga.outcome }} |"
+            echo "| chaos | ${{ steps.chaos.outcome }} |"
+            echo
+            for f in load-tests/results/*.k6.log load-tests/results/*.checker.log; do
+              [ -f "$f" ] || continue
+              echo "<details><summary>$(basename "$f")</summary>"
+              echo; echo '```'; tail -n 40 "$f"; echo '```'; echo "</details>"
+            done
+            if [ -f load-tests/results/chaos-summary.csv ]; then
+              echo; echo "#### Chaos"; echo '```'; cat load-tests/results/chaos-summary.csv; echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' > load-tests/results/docker-stats.txt || true
+          docker compose --profile apps logs --no-color --tail 2000 > load-tests/results/compose.log 2>&1 || true
+
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: load-and-chaos-${{ github.run_number }}
+          path: load-tests/results/
+          retention-days: 30
+
+      - name: Verdict
+        if: ${{ always() }}
+        run: |
+          [ "${{ steps.accept.outcome }}" = success ] && [ "${{ steps.saga.outcome }}" = success ] \
+            && [ "${{ steps.chaos.outcome }}" != failure ]
+
+      - name: Stop the platform
+        if: ${{ always() }}
+        run: docker compose --profile apps --profile tools down -v
