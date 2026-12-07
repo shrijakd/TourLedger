@@ -1,0 +1,28 @@
+# Build output
+target/
+!.mvn/wrapper/maven-wrapper.jar
+*.class
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs / local env
+*.log
+.env
+!.env.example
+
+# Load test output
+load-tests/results/
+
+# Helm: packaged dependencies (helm dependency build recreates them from Chart.lock)
+deploy/helm/*/charts/

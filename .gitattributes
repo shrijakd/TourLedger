@@ -1,0 +1,9 @@
+# Normalise line endings. Shell scripts are mounted into Linux containers,
+# so a CRLF checkout on Windows would break them ("bad interpreter").
+* text=auto
+*.sh   text eol=lf
+mvnw   text eol=lf
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+*.jar  binary
+*.png  binary

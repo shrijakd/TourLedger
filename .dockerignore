@@ -1,0 +1,5 @@
+# Images are built from the jars Maven already produced (`./mvnw -DskipTests package`), so the build context is
+# only those jars: a few hundred MB instead of the whole repository with every target/ folder.
+*
+!services/*/target/*.jar
+!tools/*/target/*.jar
