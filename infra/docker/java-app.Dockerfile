@@ -6,7 +6,7 @@
 # compose.yaml (profile "apps") builds all of them this way. The jar is built by Maven, not inside the image: one
 # build, one dependency cache, and the CI pipeline (Phase 8) publishes the same artifact it tested.
 
-FROM eclipse-temurin:21-jre-alpine AS layers
+FROM eclipse-temurin:25-jre-alpine AS layers
 ARG MODULE
 WORKDIR /build
 COPY ${MODULE}/target/*.jar app.jar
@@ -14,7 +14,7 @@ COPY ${MODULE}/target/*.jar app.jar
 # change only replaces the small top layer (and a pull downloads only that).
 RUN java -Djarmode=tools -jar app.jar extract --layers --launcher --destination extracted
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 # Fixed numeric ids: Kubernetes' runAsNonRoot can only verify a numeric USER (deploy/helm sets the same ids).
 RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
 WORKDIR /app
