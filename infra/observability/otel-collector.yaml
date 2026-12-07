@@ -1,0 +1,56 @@
+# OpenTelemetry Collector (ADR-0019). Services export spans here over OTLP; the collector decides what is kept and
+# forwards it to Tempo. Services never talk to the trace store directly, so the backend can change (Tempo, Jaeger,
+# a SaaS vendor) without touching a single service.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318      # Spring Boot's OTLP exporter (OTEL_EXPORTER_OTLP_ENDPOINT)
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  # Refuse data before the collector runs out of memory (it would otherwise be OOM-killed and lose everything).
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+    spike_limit_mib: 50
+  # Tail sampling: decided once the whole trace is in. Services sample 100% (cheap, local); the collector keeps
+  #   - every trace with an error,
+  #   - every slow trace (> 1 s: a supplier or the PSP misbehaving),
+  #   - plus TRACE_SAMPLE_PERCENT of the rest (100 locally; e.g. 10 in production).
+  # Head sampling in the services could not do this: it decides before anything has gone wrong.
+  tail_sampling:
+    decision_wait: 5s
+    num_traces: 20000
+    policies:
+      - name: errors
+        type: status_code
+        status_code: { status_codes: [ERROR] }
+      - name: slow
+        type: latency
+        latency: { threshold_ms: 1000 }
+      - name: baseline
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: ${env:TRACE_SAMPLE_PERCENT:-100}
+  batch:
+    timeout: 2s
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, tail_sampling, batch]
+      exporters: [otlp/tempo]
