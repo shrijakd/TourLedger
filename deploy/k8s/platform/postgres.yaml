@@ -1,0 +1,84 @@
+# One CloudNativePG cluster (primary + 2 streaming replicas, automatic failover) holding one database per service.
+# Same model as docker compose (ADR-0004): every service has its own database and its own login role, and cannot
+# open another service's database. Splitting a busy service onto its own Cluster later is a values change in the
+# Helm chart (global.postgresHost per service), not a code change.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: tourledger-pg
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.6
+  primaryUpdateStrategy: unsupervised
+  storage:
+    size: 20Gi
+  walStorage:
+    size: 10Gi
+  enableSuperuserAccess: false
+  postgresql:
+    parameters:
+      wal_level: logical                    # Debezium reads the outbox tables from the WAL
+      max_slot_wal_keep_size: 8GB           # a stuck or abandoned slot cannot fill the WAL volume
+      hot_standby_feedback: "on"
+      sync_replication_slots: "on"          # PostgreSQL 17: standbys keep a copy of failover logical slots
+    # pg_hba replaces compose's "REVOKE CONNECT ... FROM PUBLIC": a role may only open its own database; the
+    # debezium role only the three databases with an outbox. Unlisted combinations are rejected.
+    pg_hba:
+      - host booking_db      booking      all scram-sha-256
+      - host supplier_db     supplier     all scram-sha-256
+      - host payment_db      payment      all scram-sha-256
+      - host ledger_db       ledger       all scram-sha-256
+      - host notification_db notification all scram-sha-256
+      - host booking_db,payment_db,ledger_db debezium all scram-sha-256
+      - host keycloak        keycloak     all scram-sha-256
+      - host booking_db,supplier_db,payment_db,ledger_db,notification_db,keycloak all all reject
+  replicationSlots:
+    highAvailability:
+      enabled: true
+    synchronizeReplicas:
+      enabled: true
+  managed:
+    roles:
+      - { name: booking,      ensure: present, login: true, passwordSecret: { name: booking-db } }
+      - { name: supplier,     ensure: present, login: true, passwordSecret: { name: supplier-db } }
+      - { name: payment,      ensure: present, login: true, passwordSecret: { name: payment-db } }
+      - { name: ledger,       ensure: present, login: true, passwordSecret: { name: ledger-db } }
+      - { name: notification, ensure: present, login: true, passwordSecret: { name: notification-db } }
+      - { name: keycloak,     ensure: present, login: true, passwordSecret: { name: keycloak-db } }
+      # Must exist before the services' first Flyway run: the outbox migrations GRANT SELECT to it only if it does.
+      - { name: debezium,     ensure: present, login: true, replication: true, passwordSecret: { name: debezium-db } }
+  monitoring:
+    enablePodMonitor: true
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 2Gi }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: booking }
+spec: { name: booking_db, owner: booking, cluster: { name: tourledger-pg } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: supplier }
+spec: { name: supplier_db, owner: supplier, cluster: { name: tourledger-pg } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: payment }
+spec: { name: payment_db, owner: payment, cluster: { name: tourledger-pg } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: ledger }
+spec: { name: ledger_db, owner: ledger, cluster: { name: tourledger-pg } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: notification }
+spec: { name: notification_db, owner: notification, cluster: { name: tourledger-pg } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: keycloak }
+spec: { name: keycloak, owner: keycloak, cluster: { name: tourledger-pg } }

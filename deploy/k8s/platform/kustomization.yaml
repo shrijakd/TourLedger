@@ -1,0 +1,15 @@
+# The platform TourLedger runs on. Needs the operators first (deploy/README.md):
+#   CloudNativePG, Strimzi, Keycloak operator, kube-prometheus-stack, ingress-nginx.
+# Secrets are not in Git: run ./create-secrets.sh before `kubectl apply -k deploy/k8s/platform`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tourledger
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - kafka.yaml
+  - kafka-topics.yaml
+  - debezium.yaml
+  - schema-registry.yaml
+  - redis.yaml
+  - keycloak.yaml

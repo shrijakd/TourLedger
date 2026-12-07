@@ -1,0 +1,33 @@
+# Keycloak (the gateway's token issuer, ADR-0016) via the Keycloak operator, with its database on the same
+# CloudNativePG cluster. TLS is terminated at the ingress; Keycloak trusts the X-Forwarded-* headers from it.
+#
+# The realm is NOT imported from infra/keycloak/tourledger-realm.json: that file is the local development realm
+# (localhost redirect URIs, test users with known passwords). A cluster's realm, clients and users are managed
+# by whoever owns identity for that environment (admin console, Terraform keycloak provider or a
+# KeycloakRealmImport reviewed for that environment). The gateway only needs the issuer URL and the JWKS.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: keycloak
+spec:
+  instances: 2
+  image: quay.io/keycloak/keycloak:26.4
+  db:
+    vendor: postgres
+    host: tourledger-pg-rw
+    database: keycloak
+    usernameSecret: { name: keycloak-db, key: username }
+    passwordSecret: { name: keycloak-db, key: password }
+  hostname:
+    hostname: https://auth.tourledger.example.com
+  http:
+    httpEnabled: true
+  proxy:
+    headers: xforwarded
+  ingress:
+    enabled: true
+    className: nginx
+    tlsSecret: tourledger-auth-tls
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { memory: 1536Mi }

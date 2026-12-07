@@ -1,0 +1,179 @@
+# Debezium on Strimzi Kafka Connect: the outbox relay of ADR-0002. Strimzi builds the Connect image with the
+# Debezium PostgreSQL plugin (same version as docker compose) and pushes it to the registry below; the three
+# connectors are KafkaConnector resources with the settings of infra/debezium/connectors/*.json, except:
+#   * the database is the CloudNativePG primary Service, and the password is read from the debezium-db Secret
+#     at runtime (KubernetesSecretConfigProvider), never written into the connector config;
+#   * slot.failover: the slot is created as a PostgreSQL 17 failover slot, which CloudNativePG keeps in sync on
+#     the standbys, so a Postgres failover does not lose the outbox position (verify in a failover drill).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnect
+metadata:
+  name: debezium
+  annotations:
+    strimzi.io/use-connector-resources: "true"
+spec:
+  replicas: 2
+  bootstrapServers: tourledger-kafka-bootstrap:9092
+  groupId: debezium-connect
+  configStorageTopic: debezium-connect-configs
+  offsetStorageTopic: debezium-connect-offsets
+  statusStorageTopic: debezium-connect-status
+  config:
+    config.storage.replication.factor: 3
+    offset.storage.replication.factor: 3
+    status.storage.replication.factor: 3
+    config.providers: secrets
+    config.providers.secrets.class: io.strimzi.kafka.KubernetesSecretConfigProvider
+    # The relay itself must not lose or reorder events: idempotent, acks=all producer for every connector.
+    producer.enable.idempotence: true
+    producer.acks: all
+  build:
+    output:
+      type: docker
+      image: ghcr.io/your-github-user/tourledger-debezium-connect:3.7.1
+      pushSecret: ghcr-push
+    plugins:
+      - name: debezium-postgres
+        artifacts:
+          - type: tgz
+            url: https://repo1.maven.org/maven2/io/debezium/debezium-connector-postgres/3.7.1.Final/debezium-connector-postgres-3.7.1.Final-plugin.tar.gz
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { memory: 1Gi }
+---
+# The Connect pods may read exactly one Secret: the debezium role's password.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: debezium-connect-secrets
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [debezium-db]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: debezium-connect-secrets
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: debezium-connect-secrets
+subjects:
+  - kind: ServiceAccount
+    name: debezium-connect
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: booking-outbox
+  labels: { strimzi.io/cluster: debezium }
+spec:
+  class: io.debezium.connector.postgresql.PostgresConnector
+  tasksMax: 1
+  autoRestart: { enabled: true }
+  config:
+    plugin.name: "pgoutput"
+    database.hostname: "tourledger-pg-rw"
+    database.port: "5432"
+    database.user: "debezium"
+    database.password: "${secrets:tourledger/debezium-db:password}"
+    database.dbname: "booking_db"
+    topic.prefix: "cdc.booking"
+    slot.name: "booking_outbox_slot"
+    publication.name: "booking_outbox_pub"
+    publication.autocreate.mode: "disabled"
+    table.include.list: "public.outbox"
+    snapshot.mode: "no_data"
+    tombstones.on.delete: "false"
+    heartbeat.interval.ms: "10000"
+    transforms: "outbox"
+    transforms.outbox.type: "io.debezium.transforms.outbox.EventRouter"
+    transforms.outbox.table.field.event.id: "id"
+    transforms.outbox.table.field.event.key: "aggregate_id"
+    transforms.outbox.table.field.event.payload: "payload"
+    transforms.outbox.route.by.field: "topic"
+    transforms.outbox.route.topic.replacement: "${routedByValue}"
+    transforms.outbox.table.fields.additional.placement: "event_type:header:eventType,aggregate_type:header:aggregateType,traceparent:header:traceparent,tracestate:header:tracestate"
+    key.converter: "org.apache.kafka.connect.storage.StringConverter"
+    value.converter: "io.debezium.converters.BinaryDataConverter"
+    value.converter.delegate.converter.type: "org.apache.kafka.connect.json.JsonConverter"
+    value.converter.delegate.converter.type.schemas.enable: "false"
+    slot.failover: "true"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: payment-outbox
+  labels: { strimzi.io/cluster: debezium }
+spec:
+  class: io.debezium.connector.postgresql.PostgresConnector
+  tasksMax: 1
+  autoRestart: { enabled: true }
+  config:
+    plugin.name: "pgoutput"
+    database.hostname: "tourledger-pg-rw"
+    database.port: "5432"
+    database.user: "debezium"
+    database.password: "${secrets:tourledger/debezium-db:password}"
+    database.dbname: "payment_db"
+    topic.prefix: "cdc.payment"
+    slot.name: "payment_outbox_slot"
+    publication.name: "payment_outbox_pub"
+    publication.autocreate.mode: "disabled"
+    table.include.list: "public.outbox"
+    snapshot.mode: "no_data"
+    tombstones.on.delete: "false"
+    heartbeat.interval.ms: "10000"
+    transforms: "outbox"
+    transforms.outbox.type: "io.debezium.transforms.outbox.EventRouter"
+    transforms.outbox.table.field.event.id: "id"
+    transforms.outbox.table.field.event.key: "aggregate_id"
+    transforms.outbox.table.field.event.payload: "payload"
+    transforms.outbox.route.by.field: "topic"
+    transforms.outbox.route.topic.replacement: "${routedByValue}"
+    transforms.outbox.table.fields.additional.placement: "event_type:header:eventType,aggregate_type:header:aggregateType,traceparent:header:traceparent,tracestate:header:tracestate"
+    key.converter: "org.apache.kafka.connect.storage.StringConverter"
+    value.converter: "io.debezium.converters.BinaryDataConverter"
+    value.converter.delegate.converter.type: "org.apache.kafka.connect.json.JsonConverter"
+    value.converter.delegate.converter.type.schemas.enable: "false"
+    slot.failover: "true"
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: ledger-outbox
+  labels: { strimzi.io/cluster: debezium }
+spec:
+  class: io.debezium.connector.postgresql.PostgresConnector
+  tasksMax: 1
+  autoRestart: { enabled: true }
+  config:
+    plugin.name: "pgoutput"
+    database.hostname: "tourledger-pg-rw"
+    database.port: "5432"
+    database.user: "debezium"
+    database.password: "${secrets:tourledger/debezium-db:password}"
+    database.dbname: "ledger_db"
+    topic.prefix: "cdc.ledger"
+    slot.name: "ledger_outbox_slot"
+    publication.name: "ledger_outbox_pub"
+    publication.autocreate.mode: "disabled"
+    table.include.list: "public.outbox"
+    snapshot.mode: "no_data"
+    tombstones.on.delete: "false"
+    heartbeat.interval.ms: "10000"
+    transforms: "outbox"
+    transforms.outbox.type: "io.debezium.transforms.outbox.EventRouter"
+    transforms.outbox.table.field.event.id: "id"
+    transforms.outbox.table.field.event.key: "aggregate_id"
+    transforms.outbox.table.field.event.payload: "payload"
+    transforms.outbox.route.by.field: "topic"
+    transforms.outbox.route.topic.replacement: "${routedByValue}"
+    transforms.outbox.table.fields.additional.placement: "event_type:header:eventType,aggregate_type:header:aggregateType,traceparent:header:traceparent,tracestate:header:tracestate"
+    key.converter: "org.apache.kafka.connect.storage.StringConverter"
+    value.converter: "io.debezium.converters.BinaryDataConverter"
+    value.converter.delegate.converter.type: "org.apache.kafka.connect.json.JsonConverter"
+    value.converter.delegate.converter.type.schemas.enable: "false"
+    slot.failover: "true"

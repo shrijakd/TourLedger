@@ -1,0 +1,66 @@
+# Kafka in KRaft mode (no ZooKeeper), managed by Strimzi. Unlike docker compose (3 combined nodes, to fit a laptop),
+# the metadata quorum runs on 3 dedicated controllers, so a busy or restarting broker never slows metadata (ADR-0006).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: controllers
+  labels:
+    strimzi.io/cluster: tourledger
+spec:
+  replicas: 3
+  roles: [controller]
+  storage:
+    type: jbod
+    volumes:
+      - { id: 0, type: persistent-claim, size: 10Gi, deleteClaim: false, kraftMetadata: shared }
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { memory: 1Gi }
+  jvmOptions:
+    -Xms: 512m
+    -Xmx: 512m
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: brokers
+  labels:
+    strimzi.io/cluster: tourledger
+spec:
+  replicas: 3
+  roles: [broker]
+  storage:
+    type: jbod
+    volumes:
+      - { id: 0, type: persistent-claim, size: 50Gi, deleteClaim: false }
+  resources:
+    requests: { cpu: "1", memory: 2Gi }
+    limits: { memory: 2Gi }
+  jvmOptions:
+    -Xms: 1g
+    -Xmx: 1g
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: tourledger
+spec:
+  kafka:
+    listeners:
+      - { name: plain, port: 9092, type: internal, tls: false }
+      - { name: tls,   port: 9093, type: internal, tls: true }
+    config:
+      # The durability contract of ADR-0006, unchanged from compose: acks=all producers + RF 3 + min ISR 2 survive
+      # the loss of any one broker without losing an acknowledged write.
+      default.replication.factor: 3
+      min.insync.replicas: 2
+      offsets.topic.replication.factor: 3
+      transaction.state.log.replication.factor: 3
+      transaction.state.log.min.isr: 2
+      unclean.leader.election.enable: false
+      auto.create.topics.enable: false      # topics are KafkaTopic resources (kafka-topics.yaml) or created by the
+                                            # services' retry/DLT setup; a typo never creates a topic
+    rack:
+      topologyKey: topology.kubernetes.io/zone   # replicas of a partition land in different zones
+  entityOperator:
+    topicOperator: {}

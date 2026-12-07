@@ -1,0 +1,75 @@
+# The business topics of infra/kafka/create-topics.sh, as Strimzi KafkaTopic resources: same partitions, RF 3,
+# min ISR 2 and retention. Retry and dead-letter topics are created by the consuming services (per consumer group).
+# The Debezium heartbeat topics need a separate resource name: Kubernetes names cannot start with "_".
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: tourledger.booking.events
+  labels: { strimzi.io/cluster: tourledger }
+spec:
+  partitions: 12
+  replicas: 3
+  config: { min.insync.replicas: 2, retention.ms: 604800000, cleanup.policy: delete }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: tourledger.payment.commands
+  labels: { strimzi.io/cluster: tourledger }
+spec:
+  partitions: 12
+  replicas: 3
+  config: { min.insync.replicas: 2, retention.ms: 604800000, cleanup.policy: delete }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: tourledger.payment.events
+  labels: { strimzi.io/cluster: tourledger }
+spec:
+  partitions: 12
+  replicas: 3
+  config: { min.insync.replicas: 2, retention.ms: 604800000, cleanup.policy: delete }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: tourledger.ledger.events
+  labels: { strimzi.io/cluster: tourledger }
+spec:
+  partitions: 6
+  replicas: 3
+  config: { min.insync.replicas: 2, retention.ms: 2592000000, cleanup.policy: delete }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: debezium-heartbeat-booking
+  labels: { strimzi.io/cluster: tourledger }
+spec:
+  topicName: __debezium-heartbeat.cdc.booking
+  partitions: 1
+  replicas: 3
+  config: { min.insync.replicas: 2, retention.ms: 86400000, cleanup.policy: delete }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: debezium-heartbeat-payment
+  labels: { strimzi.io/cluster: tourledger }
+spec:
+  topicName: __debezium-heartbeat.cdc.payment
+  partitions: 1
+  replicas: 3
+  config: { min.insync.replicas: 2, retention.ms: 86400000, cleanup.policy: delete }
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: debezium-heartbeat-ledger
+  labels: { strimzi.io/cluster: tourledger }
+spec:
+  topicName: __debezium-heartbeat.cdc.ledger
+  partitions: 1
+  replicas: 3
+  config: { min.insync.replicas: 2, retention.ms: 86400000, cleanup.policy: delete }
