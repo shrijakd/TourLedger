@@ -1,0 +1,80 @@
+{
+  "realm": "tourledger",
+  "displayName": "TourLedger (local demo)",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": false,
+  "duplicateEmailsAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "roles": {
+    "realm": [
+      { "name": "customer", "description": "A travel agency: books tours and manages its own bookings." },
+      { "name": "ops", "description": "TourLedger operations: every booking, payments, ledger reports, saga admin." }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "tourledger-demo",
+      "name": "TourLedger demo client (curl, Swagger UI, SPA)",
+      "description": "Public client. Direct access grants are enabled ONLY so the README can get a token with curl; a real front end uses the authorization code flow with PKCE.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:*"],
+      "webOrigins": ["+"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "audience tourledger-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "tourledger-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "agency-42",
+      "enabled": true,
+      "email": "bookings@agency42.example",
+      "emailVerified": true,
+      "firstName": "Agency",
+      "lastName": "Forty-Two",
+      "credentials": [ { "type": "password", "value": "agency-42", "temporary": false } ],
+      "realmRoles": ["customer"]
+    },
+    {
+      "username": "agency-7",
+      "enabled": true,
+      "email": "desk@agency7.example",
+      "emailVerified": true,
+      "firstName": "Agency",
+      "lastName": "Seven",
+      "credentials": [ { "type": "password", "value": "agency-7", "temporary": false } ],
+      "realmRoles": ["customer"]
+    },
+    {
+      "username": "ops-alice",
+      "enabled": true,
+      "email": "alice@tourledger.example",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Ops",
+      "credentials": [ { "type": "password", "value": "ops-alice", "temporary": false } ],
+      "realmRoles": ["ops"]
+    }
+  ]
+}
