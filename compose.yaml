@@ -1,0 +1,505 @@
+# TourLedger local platform.  One command:   docker compose up -d
+#
+# Default: infrastructure (Kafka x3 KRaft, Schema Registry, Debezium/Kafka Connect, Postgres, Redis, Keycloak,
+# Mailpit, Kafka UI). Profiles add the services ("apps", Phase 7), k6 + the invariant checker ("tools", Phase 7) and
+# observability ("observability", Phase 6). Services as containers (after ./mvnw -DskipTests package):
+#   docker compose --profile apps up -d --build      # booking 8101, supplier 8102, payment 8103, ledger 8104,
+#                                                   # notification 8105, gateway 8080
+# On a laptop add --env-file load-tests/lean.env (fixed small heaps); see load-tests/README.md.
+#
+# Host ports
+#   Kafka           localhost:19092, 29092, 39092   (bootstrap with any of them)
+#   Schema Registry http://localhost:8081
+#   Kafka Connect   http://localhost:8083
+#   Kafka UI        http://localhost:8090
+#   Postgres        localhost:5432   (override with POSTGRES_PORT)
+#   Redis           localhost:6379   (override with REDIS_PORT)
+#   Keycloak        http://localhost:8180  (admin/admin; realm "tourledger", users agency-42, agency-7, ops-alice)
+#   Mailpit         SMTP localhost:1025, inbox UI http://localhost:8025
+#
+# Observability (Phase 6, ADR-0019), opt-in:   docker compose --profile observability up -d
+#   Grafana         http://localhost:3000  (dashboards "TourLedger"; anonymous editor locally, admin/admin)
+#   Prometheus      http://localhost:9090  (alerts: /alerts; scrapes the services on the host)
+#   Tempo           http://localhost:3200  (query via Grafana Explore)
+#   OTel Collector  OTLP http://localhost:4318 (services' default OTEL_EXPORTER_OTLP_ENDPOINT), gRPC 4317
+
+name: tourledger
+
+# ---- Services (profile "apps", Phase 7): shared settings
+x-service: &service
+  profiles: ["apps"]
+  restart: unless-stopped
+  stop_grace_period: 30s                 # graceful shutdown: finish in-flight requests, release leases
+  healthcheck:
+    test: ["CMD-SHELL", "wget -qO- http://localhost:$${SERVER_PORT}/actuator/health/readiness | grep -q UP"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+    start_period: 20s
+
+x-service-env: &service-env
+  KAFKA_BOOTSTRAP_SERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+  SCHEMA_REGISTRY_URL: http://schema-registry:8081
+  # Traces go to the collector of the "observability" profile; off by default so a run without it stays quiet.
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_TRACES_EXPORT_ENABLED: ${OTEL_TRACES_EXPORT_ENABLED:-false}
+  JAVA_TOOL_OPTIONS: ${SERVICE_JAVA_OPTS:--XX:MaxRAMPercentage=60 -XX:+ExitOnOutOfMemoryError -Xss512k}
+
+x-service-deps: &service-deps
+  postgres: { condition: service_healthy }
+  schema-registry: { condition: service_healthy }
+
+x-kafka-broker: &kafka-broker
+  image: apache/kafka:4.3.2
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+    interval: 10s
+    timeout: 10s
+    retries: 12
+    start_period: 20s
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: 1hRylx_Bcav9GuxwPdx6xg
+  # Combined mode (broker + controller in one JVM) keeps the laptop footprint sane.
+  # Production would run 3 dedicated controllers; see ADR-0006.
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+  KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+  # Durability: a write is acknowledged only when 2 of 3 replicas have it, so losing one broker loses nothing.
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: "false"
+  # Topics are created explicitly (infra/kafka/create-topics.sh), never by a typo in a producer.
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_NUM_PARTITIONS: 12
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_HEAP_OPTS: ${KAFKA_HEAP:--Xms512m -Xmx512m}   # load-tests/lean.env shrinks it to fit a laptop
+  KAFKA_JVM_PERFORMANCE_OPTS: ${KAFKA_JVM_OPTS:--server -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -XX:InitiatingHeapOccupancyPercent=35 -XX:+ExplicitGCInvokesConcurrent -Djava.awt.headless=true}
+
+services:
+
+  # ------------------------------------------------------------------ Kafka (KRaft, 3 nodes)
+  kafka-1:
+    <<: *kafka-broker
+    hostname: kafka-1
+    container_name: tourledger-kafka-1
+    ports: ["19092:9094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:9092,EXTERNAL://localhost:19092
+
+  kafka-2:
+    <<: *kafka-broker
+    hostname: kafka-2
+    container_name: tourledger-kafka-2
+    ports: ["29092:9094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092,EXTERNAL://localhost:29092
+
+  kafka-3:
+    <<: *kafka-broker
+    hostname: kafka-3
+    container_name: tourledger-kafka-3
+    ports: ["39092:9094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9092,EXTERNAL://localhost:39092
+
+  # One-shot job: creates the business topics idempotently, then exits 0.
+  kafka-init:
+    image: apache/kafka:4.3.2
+    container_name: tourledger-kafka-init
+    restart: "no"
+    entrypoint: ["/bin/bash", "/scripts/create-topics.sh"]
+    environment:
+      BOOTSTRAP_SERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+    volumes:
+      - ./infra/kafka:/scripts:ro
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+
+  # ------------------------------------------------------------------ Schema Registry
+  schema-registry:
+    image: confluentinc/cp-schema-registry:8.3.3
+    container_name: tourledger-schema-registry
+    restart: unless-stopped
+    ports: ["8081:8081"]
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka-1:9092,PLAINTEXT://kafka-2:9092,PLAINTEXT://kafka-3:9092
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR: 3
+      # FULL_TRANSITIVE: every new version must be readable by, and able to read, ALL previous versions.
+      # Producers and consumers can then be deployed in any order. See ADR-0003.
+      SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL: full_transitive
+      SCHEMA_REGISTRY_HEAP_OPTS: ${SCHEMA_REGISTRY_HEAP:--Xms256m -Xmx512m}
+    healthcheck:
+      # The 8.x image ships without curl/wget: speak HTTP over bash's /dev/tcp instead.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8081 && printf 'GET /subjects HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+
+  # ------------------------------------------------------------------ Kafka Connect + Debezium (CDC for outboxes)
+  kafka-connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    container_name: tourledger-kafka-connect
+    restart: unless-stopped
+    ports: ["8083:8083"]
+    environment:
+      BOOTSTRAP_SERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+      GROUP_ID: tourledger-connect
+      CONFIG_STORAGE_TOPIC: _connect-configs
+      OFFSET_STORAGE_TOPIC: _connect-offsets
+      STATUS_STORAGE_TOPIC: _connect-status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 3
+      # Outbox payloads are already Avro (Confluent wire format) bytes written by the service,
+      # so Connect passes them through untouched. See ADR-0002 / ADR-0003.
+      KEY_CONVERTER: org.apache.kafka.connect.storage.StringConverter
+      VALUE_CONVERTER: io.debezium.converters.BinaryDataConverter
+      HEAP_OPTS: ${CONNECT_HEAP:--Xms256m -Xmx768m}
+    # Connectors are registered over REST by infra/debezium/register-connectors.sh (Phase 3).
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8083/connectors"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+
+  # ------------------------------------------------------------------ PostgreSQL (one database per service)
+  postgres:
+    image: postgres:17.12-alpine
+    container_name: tourledger-postgres
+    restart: unless-stopped
+    ports: ["${POSTGRES_PORT:-5432}:5432"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    command:
+      - postgres
+      - -c
+      - wal_level=logical              # required by Debezium (logical decoding via pgoutput)
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - max_slot_wal_keep_size=2048    # MB. Protects the disk if Debezium is down for long; see ADR-0002
+      - -c
+      - max_connections=300
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ------------------------------------------------------------------ Redis (gateway rate limiting, caches)
+  redis:
+    image: redis:8.6-alpine
+    container_name: tourledger-redis
+    restart: unless-stopped
+    ports: ["${REDIS_PORT:-6379}:6379"]
+    # Rate-limit buckets are ephemeral by nature: no persistence, bounded memory, evict keys that have a TTL.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ------------------------------------------------------------------ Keycloak (identity provider, Phase 5)
+  # Dev mode (H2 in the container, realm imported at start): enough for local runs. Production runs Keycloak with its
+  # own Postgres, TLS and `start --optimized`; see ADR-0016.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    container_name: tourledger-keycloak
+    restart: unless-stopped
+    command: ["start-dev", "--import-realm"]
+    ports: ["${KEYCLOAK_PORT:-8180}:8080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Tokens must carry the SAME issuer whether they were fetched from the host or from another container,
+      # otherwise the gateway rejects them (iss mismatch).
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8180}
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./infra/keycloak/tourledger-realm.json:/opt/keycloak/data/import/tourledger-realm.json:ro
+    healthcheck:
+      # the image has no curl: a raw HTTP request over bash's /dev/tcp to the management port
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/9000 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # ------------------------------------------------------------------ Mailpit (SMTP sink + inbox UI, Phase 5)
+  mailpit:
+    image: axllent/mailpit:v1.29
+    container_name: tourledger-mailpit
+    restart: unless-stopped
+    ports: ["1025:1025", "8025:8025"]
+    environment:
+      MP_MAX_MESSAGES: 5000
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # ------------------------------------------------------------------ Observability (Phase 6, profile "observability")
+  # Services (on the host) --OTLP--> collector --> Tempo;  Prometheus --scrape--> services;  Grafana reads both.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    container_name: tourledger-otel-collector
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    ports: ["4317:4317", "4318:4318"]
+    environment:
+      TRACE_SAMPLE_PERCENT: ${TRACE_SAMPLE_PERCENT:-100}
+    volumes:
+      - ./infra/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    depends_on: [tempo]
+    mem_limit: 256m
+
+  tempo:
+    image: grafana/tempo:2.10.10
+    container_name: tourledger-tempo
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo.yaml"]
+    user: "0"                       # writes its WAL/blocks to the named volume
+    ports: ["3200:3200"]
+    volumes:
+      - ./infra/observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    mem_limit: 512m
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    container_name: tourledger-prometheus
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --enable-feature=exemplar-storage        # trace ids on histogram buckets -> "jump to trace" in Grafana
+      - --web.enable-remote-write-receiver       # Tempo's metrics generator writes the service graph here
+    ports: ["9090:9090"]
+    extra_hosts: ["host.docker.internal:host-gateway"]   # Linux; Docker Desktop resolves it anyway
+    volumes:
+      - ./infra/observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    mem_limit: 512m
+
+  grafana:
+    image: grafana/grafana:12.4.16
+    container_name: tourledger-grafana
+    profiles: ["observability"]
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"          # local only: no login to look at dashboards
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor         # Explore (traces) needs Editor
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_FEATURE_TOGGLES_ENABLE: traceqlEditor
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus, tempo]
+    mem_limit: 256m
+
+  # ------------------------------------------------------------------ The services (Phase 7, profile "apps")
+  # Images come from the jars Maven built: ./mvnw -DskipTests package && docker compose --profile apps build
+  # Each JVM sizes its heap from its mem_limit (MaxRAMPercentage, infra/docker/java-app.Dockerfile).
+  booking-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/java-app.Dockerfile, args: { MODULE: services/booking-service } }
+    image: tourledger/booking-service:local
+    container_name: tourledger-booking-service
+    hostname: booking-service
+    ports: ["8101:8101"]
+    environment:
+      <<: *service-env
+      SERVER_PORT: 8101
+      BOOKING_DB_URL: jdbc:postgresql://postgres:5432/booking_db
+      SUPPLIER_BASE_URL: http://supplier-service:8102
+    depends_on:
+      <<: *service-deps
+      supplier-service: { condition: service_started }
+    mem_limit: ${BOOKING_MEM:-640m}
+
+  supplier-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/java-app.Dockerfile, args: { MODULE: services/supplier-service } }
+    image: tourledger/supplier-service:local
+    container_name: tourledger-supplier-service
+    hostname: supplier-service
+    ports: ["8102:8102"]
+    environment:
+      <<: *service-env
+      SERVER_PORT: 8102
+      DB_URL: jdbc:postgresql://postgres:5432/supplier_db
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: ${SERVICE_MEM:-448m}
+
+  payment-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/java-app.Dockerfile, args: { MODULE: services/payment-service } }
+    image: tourledger/payment-service:local
+    container_name: tourledger-payment-service
+    hostname: payment-service
+    ports: ["8103:8103"]
+    environment:
+      <<: *service-env
+      SERVER_PORT: 8103
+      PAYMENT_DB_URL: jdbc:postgresql://postgres:5432/payment_db
+    depends_on: *service-deps
+    mem_limit: ${SERVICE_MEM:-448m}
+
+  ledger-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/java-app.Dockerfile, args: { MODULE: services/ledger-service } }
+    image: tourledger/ledger-service:local
+    container_name: tourledger-ledger-service
+    hostname: ledger-service
+    ports: ["8104:8104"]
+    environment:
+      <<: *service-env
+      SERVER_PORT: 8104
+      LEDGER_DB_URL: jdbc:postgresql://postgres:5432/ledger_db
+      PAYMENT_SERVICE_URL: http://payment-service:8103
+    depends_on: *service-deps
+    mem_limit: ${SERVICE_MEM:-448m}
+
+  notification-service:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/java-app.Dockerfile, args: { MODULE: services/notification-service } }
+    image: tourledger/notification-service:local
+    container_name: tourledger-notification-service
+    hostname: notification-service
+    ports: ["8105:8105"]
+    environment:
+      <<: *service-env
+      SERVER_PORT: 8105
+      NOTIFICATION_DB_URL: jdbc:postgresql://postgres:5432/notification_db
+      NOTIFICATION_EMAIL_TRANSPORT: ${NOTIFICATION_EMAIL_TRANSPORT:-log}   # smtp → Mailpit
+      SMTP_HOST: mailpit
+    depends_on: *service-deps
+    mem_limit: ${SERVICE_MEM:-448m}
+
+  api-gateway:
+    <<: *service
+    build: { context: ., dockerfile: infra/docker/java-app.Dockerfile, args: { MODULE: services/api-gateway } }
+    image: tourledger/api-gateway:local
+    container_name: tourledger-api-gateway
+    hostname: api-gateway
+    ports: ["8080:8080"]
+    environment:
+      <<: *service-env
+      SERVER_PORT: 8080
+      # Tokens are issued for the host name the user logged in with; the keys are fetched inside the network.
+      KEYCLOAK_ISSUER: http://localhost:${KEYCLOAK_PORT:-8180}/realms/tourledger
+      KEYCLOAK_JWKS: http://keycloak:8080/realms/tourledger/protocol/openid-connect/certs
+      REDIS_HOST: redis
+      BOOKING_SERVICE_URL: http://booking-service:8101
+      PAYMENT_SERVICE_URL: http://payment-service:8103
+      LEDGER_SERVICE_URL: http://ledger-service:8104
+    depends_on:
+      redis: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    mem_limit: ${SERVICE_MEM:-448m}
+
+  # One-shot: registers the outbox connectors once the services' Flyway migrations created outbox + publication.
+  debezium-init:
+    image: quay.io/debezium/connect:3.7.1.Final
+    container_name: tourledger-debezium-init
+    profiles: ["apps"]
+    restart: "no"
+    entrypoint: ["/bin/bash", "/scripts/register-connectors.sh", "http://kafka-connect:8083"]
+    volumes:
+      - ./infra/debezium:/scripts:ro
+    depends_on:
+      kafka-connect: { condition: service_healthy }
+      booking-service: { condition: service_healthy }
+      payment-service: { condition: service_healthy }
+      ledger-service: { condition: service_healthy }
+
+  # ------------------------------------------------------------------ Load and chaos tooling (Phase 7, profile "tools")
+  # docker compose run --rm k6 run /load-tests/k6/accept-rate.js        (see load-tests/README.md)
+  k6:
+    image: grafana/k6:1.4.2
+    container_name: tourledger-k6
+    profiles: ["tools"]
+    volumes:
+      - ./load-tests:/load-tests
+    environment:
+      BOOKING_URL: http://booking-service:8101
+      SUPPLIER_URL: http://supplier-service:8102
+      PAYMENT_URL: http://payment-service:8103
+      RESULTS_DIR: /load-tests/results
+    mem_limit: 384m
+
+  # docker compose run --rm invariant-checker --run-id <id>     exit 0 = every invariant holds
+  invariant-checker:
+    build: { context: ., dockerfile: infra/docker/tool.Dockerfile, args: { MODULE: tools/invariant-checker } }
+    image: tourledger/invariant-checker:local
+    container_name: tourledger-invariant-checker
+    profiles: ["tools"]
+    environment:
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60
+      CHECKER_DB_HOST: postgres
+      CHECKER_RESULTS_DIR: /load-tests/results
+    volumes:
+      - ./load-tests:/load-tests
+    mem_limit: 384m
+
+  # ------------------------------------------------------------------ Kafka UI (dev convenience)
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1
+    container_name: tourledger-kafka-ui
+    restart: unless-stopped
+    ports: ["8090:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: tourledger-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://kafka-connect:8083
+    depends_on:
+      schema-registry: { condition: service_healthy }
+      kafka-connect: { condition: service_healthy }
+
+volumes:
+  postgres-data:
+  tempo-data:
+  prometheus-data:
