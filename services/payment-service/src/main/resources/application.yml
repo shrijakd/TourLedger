@@ -1,0 +1,85 @@
+server:
+  port: ${SERVER_PORT:8103}
+  shutdown: graceful
+
+spring:
+  application:
+    name: payment-service
+  threads:
+    virtual:
+      enabled: true             # after-commit PSP calls run on virtual threads
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${PAYMENT_DB_URL:jdbc:postgresql://localhost:5432/payment_db}
+    username: ${PAYMENT_DB_USER:payment}
+    password: ${PAYMENT_DB_PASSWORD:payment}
+    hikari:
+      maximum-pool-size: 10     # PSP calls never hold a connection
+      connection-timeout: 3000
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092,localhost:29092,localhost:39092}
+    consumer:
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer   # decoded in the adapter
+      isolation-level: read-committed
+    producer:                   # only used to forward failed commands to the DLT (events go through the outbox)
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+    listener:
+      concurrency: 3
+  mvc:
+    problemdetails:
+      enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+tourledger:
+  payment:
+    processing:
+      lease: 30s                # > PSP timeout: a slow call is never repeated while it is still running
+      initial-backoff: 1s       # unknown outcome: look up after 1 s, 2 s, 4 s ... up to max-backoff, forever
+      max-backoff: 1m
+      poll-batch: 50
+      kick-grace: 5s            # new work is the after-commit kick's; the poller takes over only if the kick is lost
+    recovery:
+      enabled: true
+      interval: 1s
+    psp-simulator:              # fault injection, also switchable at runtime: PUT /api/v1/admin/psp-simulation
+      error-rate: 0
+      lost-response-rate: 0
+      latency: 50ms
+  topics:
+    payment-commands: tourledger.payment.commands   # consumed
+    payment-events: tourledger.payment.events       # produced (outbox)
+  kafka:
+    partitions: 12
+    replication-factor: 3
+  outbox:
+    enabled: true
+    schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+    auto-register-schemas: true
+    retention: 7d
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  info:
+    env:
+      enabled: true
+
+info:
+  service:
+    description: Charges and refunds for the booking saga; idempotency keys, simulated PSP, unknown outcomes resolved by lookup.
