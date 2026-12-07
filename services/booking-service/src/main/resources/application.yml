@@ -1,0 +1,153 @@
+server:
+  port: ${SERVER_PORT:8101}
+  shutdown: graceful            # finish in-flight requests on SIGTERM (K8s rolling deploys)
+
+spring:
+  application:
+    name: booking-service
+  threads:
+    virtual:
+      enabled: true             # Java 21 virtual threads: blocking supplier I/O without a huge platform-thread pool
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${BOOKING_DB_URL:jdbc:postgresql://localhost:5432/booking_db}
+    username: ${BOOKING_DB_USER:booking}
+    password: ${BOOKING_DB_PASSWORD:booking}
+    hikari:
+      maximum-pool-size: 20     # remote calls never hold a connection, so a small pool serves many sagas
+      connection-timeout: 3000
+  flyway:
+    locations: classpath:db/migration,classpath:db/seed   # seed = demo tour (repeatable migration)
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092,localhost:29092,localhost:39092}
+    consumer:
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer   # decoded in the adapter
+      isolation-level: read-committed
+    producer:                   # only used to forward failed replies to the DLT (events go through the outbox)
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+  mvc:
+    problemdetails:
+      enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+tourledger:
+  messaging:
+    processed-events:
+      retention: 30d          # dedupe markers outlive Kafka retention, retry topics and DLT replays (ADR-0013)
+  supplier-client:
+    base-url: ${SUPPLIER_BASE_URL:http://localhost:8102}
+    connect-timeout: 1s
+    read-timeout: 2s            # well below the saga lease (30s), so a call never outlives its lease
+  saga:
+    lease: 30s
+    timeout: 10m                # forward steps (not CHARGING) past this are compensated
+    retry-base: 500ms
+    retry-max: 30s
+    poll-batch: 50
+    poll-interval: 1s
+    compensation-max-attempts: 20   # ~10 min of backoff, then NEEDS_ATTENTION (hold TTL is the last safety net)
+    payment-reply-timeout: 30s      # a CHARGING saga notes a late reply after this, and keeps waiting (ADR-0014)
+    recovery:
+      enabled: true
+  topics:
+    booking-events: tourledger.booking.events
+    payment-commands: tourledger.payment.commands
+    payment-events: tourledger.payment.events       # saga replies (consumed)
+  kafka:
+    partitions: 12                  # dead-letter topic mirrors the source topic
+    replication-factor: 3
+  outbox:
+    enabled: true
+    schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+    auto-register-schemas: true   # dev only; production: CI registers schemas, services only validate
+    retention: 7d
+  # Working calendars of supplier countries: free-cancellation deadlines are counted in THEIR working days.
+  calendars:
+    FR:
+      weekend: [SATURDAY, SUNDAY]
+      holidays: [2026-01-01, 2026-04-06, 2026-05-01, 2026-05-08, 2026-05-14, 2026-05-25, 2026-07-14, 2026-08-15,
+                 2026-11-01, 2026-11-11, 2026-12-25,
+                 2027-01-01, 2027-03-29, 2027-05-01, 2027-05-06, 2027-05-08, 2027-05-17, 2027-07-14, 2027-08-15,
+                 2027-11-01, 2027-11-11, 2027-12-25]
+    BE:
+      weekend: [SATURDAY, SUNDAY]
+      holidays: [2026-01-01, 2026-04-06, 2026-05-01, 2026-05-14, 2026-05-25, 2026-07-21, 2026-08-15, 2026-11-01,
+                 2026-11-11, 2026-12-25,
+                 2027-01-01, 2027-03-29, 2027-05-01, 2027-05-06, 2027-05-17, 2027-07-21, 2027-08-15, 2027-11-01,
+                 2027-11-11, 2027-12-25]
+
+# One Resilience4j instance per supplier type ("supplier-HOTEL", "supplier-BUS"...), all from the default config.
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        slow-call-duration-threshold: 1500ms
+        slow-call-rate-threshold: 80
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        record-exceptions:
+          - com.tourledger.booking.adapter.out.supplier.SupplierUnavailableException
+          - org.springframework.web.client.ResourceAccessException
+  retry:
+    configs:
+      default:
+        max-attempts: 3
+        wait-duration: 200ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - com.tourledger.booking.adapter.out.supplier.SupplierUnavailableException
+          - org.springframework.web.client.ResourceAccessException
+        ignore-exceptions:
+          - io.github.resilience4j.circuitbreaker.CallNotPermittedException
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+  bulkhead:
+    configs:
+      default:
+        max-concurrent-calls: 50
+        max-wait-duration: 100ms
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus,circuitbreakers,retries
+  endpoint:
+    health:
+      probes:
+        enabled: true           # /actuator/health/liveness and /readiness for Kubernetes
+  metrics:
+    distribution:
+      # Explicit buckets at the booking SLO boundaries (ADR-0019): "99% of bookings get a final answer within 60 s"
+      # is then an exact bucket ratio, not an interpolation.
+      slo:
+        tourledger.saga.duration: 5s,10s,30s,60s,120s,300s
+      maximum-expected-value:
+        tourledger.saga.duration: 10m
+  health:
+    circuitbreakers:
+      enabled: true
+  info:
+    env:
+      enabled: true
+
+info:
+  service:
+    description: Tour & booking API, booking saga orchestrator
