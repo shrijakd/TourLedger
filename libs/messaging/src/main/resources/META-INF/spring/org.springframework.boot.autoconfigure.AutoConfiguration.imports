@@ -1,0 +1,2 @@
+com.tourledger.messaging.MessagingAutoConfiguration
+com.tourledger.messaging.outbox.OutboxAutoConfiguration
