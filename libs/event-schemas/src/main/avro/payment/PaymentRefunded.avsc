@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "PaymentRefunded",
+  "namespace": "com.tourledger.events.payment",
+  "doc": "Money returned to the customer. Ledger: Dr Customer Deposits / Cr Cash.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "refundId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "paymentId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "amount", "type": "com.tourledger.events.common.Money" },
+    { "name": "pspReference", "type": "string" }
+  ]
+}

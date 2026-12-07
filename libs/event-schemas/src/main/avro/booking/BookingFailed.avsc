@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "BookingFailed",
+  "namespace": "com.tourledger.events.booking",
+  "doc": "The saga could not complete and EVERY side effect was compensated (holds released, payment refunded). Published only after compensation finished, never before.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "customerId", "type": "string" },
+    { "name": "reasonCode", "type": "string", "doc": "Machine-readable, e.g. SUPPLIER_REJECTED, PAYMENT_DECLINED, SAGA_TIMEOUT." },
+    { "name": "reason", "type": "string", "doc": "Human-readable detail for support staff." },
+    { "name": "refundedAmount", "type": ["null", "com.tourledger.events.common.Money"], "default": null, "doc": "Set when the customer had already been charged and was refunded as part of compensation." }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "type": "record",
+  "name": "BookingLine",
+  "namespace": "com.tourledger.events.common",
+  "doc": "One supplier service inside a booking (a hotel night block, a coach transfer, a guide day...).",
+  "fields": [
+    { "name": "lineId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "segmentId", "type": { "type": "string", "logicalType": "uuid" }, "doc": "City segment of the tour this service belongs to." },
+    { "name": "supplierType", "type": "com.tourledger.events.common.SupplierType" },
+    { "name": "supplierId", "type": "string" },
+    { "name": "productCode", "type": "string" },
+    { "name": "serviceDate", "type": { "type": "int", "logicalType": "date" } },
+    { "name": "quantity", "type": "int" },
+    { "name": "cost", "type": "com.tourledger.events.common.Money", "doc": "What the agency owes the supplier for this line." },
+    { "name": "sellPrice", "type": "com.tourledger.events.common.Money", "doc": "What the customer pays for this line." },
+    { "name": "supplierReference", "type": ["null", "string"], "default": null, "doc": "Supplier confirmation number, once confirmed." },
+    { "name": "cancellationDeadline", "type": ["null", { "type": "int", "logicalType": "date" }], "default": null, "doc": "Last free-cancellation day, computed on the supplier's working-day calendar." },
+    { "name": "supplierCountry", "type": ["null", "string"], "default": null, "doc": "ISO-3166 country of the supplier (added in Phase 4, optional so the change is FULL_TRANSITIVE compatible). Ledger schedules payouts on this country's working days." }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "RefundPayment",
+  "namespace": "com.tourledger.commands.payment",
+  "doc": "COMMAND (compensation): refund a captured payment. Topic: tourledger.payment.commands, key: bookingId.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "idempotencyKey", "type": "string", "doc": "Deterministic: '<sagaId>:refund'." },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "paymentId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "amount", "type": "com.tourledger.events.common.Money" },
+    { "name": "reason", "type": "string" }
+  ]
+}

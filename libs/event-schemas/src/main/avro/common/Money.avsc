@@ -1,0 +1,10 @@
+{
+  "type": "record",
+  "name": "Money",
+  "namespace": "com.tourledger.events.common",
+  "doc": "Exact money: integer count of the currency's minor unit (cents). Never floating point. See ADR-0008.",
+  "fields": [
+    { "name": "amountMinor", "type": "long" },
+    { "name": "currency", "type": "string", "doc": "ISO-4217 code, e.g. EUR" }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "ChargeCustomer",
+  "namespace": "com.tourledger.commands.payment",
+  "doc": "COMMAND from the booking saga to payment-service. Topic: tourledger.payment.commands, key: bookingId. idempotencyKey guarantees at most one charge per saga step even if the command is redelivered.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "idempotencyKey", "type": "string", "doc": "Deterministic: '<sagaId>:charge'. Same key => same payment, never a second charge." },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "customerId", "type": "string" },
+    { "name": "amount", "type": "com.tourledger.events.common.Money" },
+    { "name": "paymentMethodToken", "type": "string", "doc": "Opaque PSP token. Card data never enters TourLedger." }
+  ]
+}

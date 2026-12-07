@@ -1,0 +1,13 @@
+{
+  "type": "record",
+  "name": "PaymentFailed",
+  "namespace": "com.tourledger.events.payment",
+  "doc": "The charge was definitively declined (not a timeout). The booking saga compensates supplier holds.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "customerId", "type": "string" },
+    { "name": "amount", "type": "com.tourledger.events.common.Money" },
+    { "name": "declineCode", "type": "string", "doc": "e.g. INSUFFICIENT_FUNDS, CARD_EXPIRED, FRAUD_SUSPECTED." }
+  ]
+}

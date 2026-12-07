@@ -1,0 +1,39 @@
+{
+  "type": "record",
+  "name": "BookingCancelled",
+  "namespace": "com.tourledger.events.booking",
+  "doc": "A previously CONFIRMED booking was cancelled by the customer/agent and every supplier line was released. Published once the customer refund (if any) is complete. Penalties follow each supplier's working-day cancellation deadline.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "customerId", "type": "string" },
+    { "name": "reason", "type": "string" },
+    { "name": "supplierPenalty", "type": "com.tourledger.events.common.Money", "doc": "Sum of supplier penalties the agency still owes (deadline missed)." },
+    { "name": "customerRefund", "type": "com.tourledger.events.common.Money", "doc": "Amount refunded to the customer: total sell price minus supplier penalties, never below zero." },
+    {
+      "name": "cancellationDate",
+      "type": ["null", { "type": "int", "logicalType": "date" }],
+      "default": null,
+      "doc": "Phase 5. Day the penalties were computed for (UTC)."
+    },
+    {
+      "name": "lines",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "CancelledLine",
+          "doc": "One released supplier line and what cancelling it costs.",
+          "fields": [
+            { "name": "lineId", "type": { "type": "string", "logicalType": "uuid" } },
+            { "name": "supplierId", "type": "string" },
+            { "name": "cost", "type": "com.tourledger.events.common.Money", "doc": "What the agency owed the supplier for this line." },
+            { "name": "penalty", "type": "com.tourledger.events.common.Money", "doc": "What it still owes after cancelling (0 before the deadline)." }
+          ]
+        }
+      },
+      "default": [],
+      "doc": "Phase 5. Per-line cost and penalty, so the ledger can reduce each supplier's payable on its own (an entry that balances without looking anything up)."
+    }
+  ]
+}

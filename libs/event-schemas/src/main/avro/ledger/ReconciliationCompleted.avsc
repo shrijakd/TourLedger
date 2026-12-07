@@ -1,0 +1,13 @@
+{
+  "type": "record",
+  "name": "ReconciliationCompleted",
+  "namespace": "com.tourledger.events.ledger",
+  "doc": "Daily reconciliation run finished. Topic: tourledger.ledger.events, key: businessDate. A non-zero discrepancyCount pages a human.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "businessDate", "type": { "type": "int", "logicalType": "date" } },
+    { "name": "status", "type": { "type": "enum", "name": "ReconciliationStatus", "symbols": ["UNKNOWN", "BALANCED", "DISCREPANCIES_FOUND"], "default": "UNKNOWN" } },
+    { "name": "discrepancyCount", "type": "int" },
+    { "name": "trialBalance", "type": "com.tourledger.events.common.Money", "doc": "Sum of all postings for the day. Must be exactly zero." }
+  ]
+}

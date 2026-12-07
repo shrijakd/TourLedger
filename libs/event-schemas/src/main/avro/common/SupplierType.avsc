@@ -1,0 +1,8 @@
+{
+  "type": "enum",
+  "name": "SupplierType",
+  "namespace": "com.tourledger.events.common",
+  "doc": "Enum with a default symbol: an old consumer reading a symbol added later decodes it as UNKNOWN instead of failing.",
+  "symbols": ["UNKNOWN", "HOTEL", "GUIDE", "COACH", "FLIGHT", "TRAIN", "RESTAURANT", "ENTRANCE", "TRANSFER", "FERRY", "ACTIVITY"],
+  "default": "UNKNOWN"
+}

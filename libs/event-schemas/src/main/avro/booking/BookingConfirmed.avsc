@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "BookingConfirmed",
+  "namespace": "com.tourledger.events.booking",
+  "doc": "Every supplier line is confirmed and the customer has paid. Ledger books supplier payables; notification emails the customer.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "tourId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "customerId", "type": "string" },
+    { "name": "paymentId", "type": ["null", { "type": "string", "logicalType": "uuid" }], "default": null, "doc": "Null until the payment step is added (Phase 4)." },
+    { "name": "lines", "type": { "type": "array", "items": "com.tourledger.events.common.BookingLine" }, "doc": "Lines carry supplierReference and cancellationDeadline." },
+    { "name": "totalSellPrice", "type": "com.tourledger.events.common.Money" },
+    { "name": "totalCost", "type": "com.tourledger.events.common.Money" }
+  ]
+}

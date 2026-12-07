@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "PaymentCaptured",
+  "namespace": "com.tourledger.events.payment",
+  "doc": "Customer money was captured. Topic: tourledger.payment.events, key: bookingId. Ledger: Dr Cash / Cr Customer Deposits.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "paymentId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "customerId", "type": "string" },
+    { "name": "amount", "type": "com.tourledger.events.common.Money" },
+    { "name": "pspReference", "type": "string", "doc": "Reference from the payment provider, used by daily reconciliation." }
+  ]
+}

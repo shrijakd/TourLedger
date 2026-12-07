@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "SupplierPayoutCompleted",
+  "namespace": "com.tourledger.events.ledger",
+  "doc": "The agency paid a supplier. Topic: tourledger.ledger.events, key: supplierId. Ledger: Dr Supplier Payable / Cr Cash.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "payoutId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "supplierId", "type": "string" },
+    { "name": "amount", "type": "com.tourledger.events.common.Money" },
+    { "name": "bookingIds", "type": { "type": "array", "items": "string" }, "doc": "Bookings settled by this payout." },
+    { "name": "valueDate", "type": { "type": "int", "logicalType": "date" }, "doc": "Always a working day in the supplier's calendar." }
+  ]
+}

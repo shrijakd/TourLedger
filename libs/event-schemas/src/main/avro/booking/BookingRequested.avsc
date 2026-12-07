@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "BookingRequested",
+  "namespace": "com.tourledger.events.booking",
+  "doc": "A customer asked to book a tour; the booking saga has started. Topic: tourledger.booking.events, key: bookingId.",
+  "fields": [
+    { "name": "metadata", "type": "com.tourledger.events.common.EventMetadata" },
+    { "name": "bookingId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "tourId", "type": { "type": "string", "logicalType": "uuid" } },
+    { "name": "customerId", "type": "string" },
+    { "name": "lines", "type": { "type": "array", "items": "com.tourledger.events.common.BookingLine" } },
+    { "name": "totalSellPrice", "type": "com.tourledger.events.common.Money" }
+  ]
+}
