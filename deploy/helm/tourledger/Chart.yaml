@@ -1,0 +1,16 @@
+apiVersion: v2
+name: tourledger
+description: >
+  The six TourLedger services on Kubernetes. Each one is an instance of the tourledger-service chart; the umbrella
+  adds the alert rules. The platform it runs on (Postgres, Kafka, Debezium, Schema Registry, Redis, Keycloak) is in
+  deploy/k8s/platform and is installed first.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+dependencies:
+  - { name: tourledger-service, alias: booking-service,      version: 0.1.0, repository: "file://../tourledger-service" }
+  - { name: tourledger-service, alias: supplier-service,     version: 0.1.0, repository: "file://../tourledger-service" }
+  - { name: tourledger-service, alias: payment-service,      version: 0.1.0, repository: "file://../tourledger-service" }
+  - { name: tourledger-service, alias: ledger-service,       version: 0.1.0, repository: "file://../tourledger-service" }
+  - { name: tourledger-service, alias: notification-service, version: 0.1.0, repository: "file://../tourledger-service" }
+  - { name: tourledger-service, alias: api-gateway,          version: 0.1.0, repository: "file://../tourledger-service" }

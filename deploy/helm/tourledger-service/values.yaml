@@ -1,0 +1,60 @@
+# Defaults for one service. The umbrella chart sets the per-service part (name, port, env, who may call it).
+global:
+  imageRegistry: ghcr.io/your-github-user     # images are pushed by .github/workflows/ci.yml as <registry>/tourledger-<service>
+  imageTag: ""                                # defaults to the chart's appVersion
+  kafkaBootstrap: tourledger-kafka-kafka-bootstrap:9092
+  schemaRegistryUrl: http://schema-registry:8081
+  postgresHost: tourledger-pg-rw
+  otlpEndpoint: http://otel-collector.monitoring:4318
+  tracesExportEnabled: true
+  monitoringNamespace: monitoring             # where Prometheus runs (allowed to scrape)
+  prometheusSelectorLabels:                   # labels your Prometheus selects ServiceMonitors/PrometheusRules by
+    release: kube-prometheus-stack
+
+# Name of the service; also the image name suffix, the app label and the host name other services use.
+name: ""
+port: 8080
+replicas: 2
+
+image:
+  repository: ""                              # default: <global.imageRegistry>/tourledger-<name>
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Plain environment; values may use templates, e.g. "jdbc:postgresql://{{ .Values.global.postgresHost }}:5432/x_db".
+env: {}
+# Environment from Secrets: NAME: { secret: <secret name>, key: <key> }
+secretEnv: {}
+
+javaOpts: "-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError"
+
+resources:
+  requests: { cpu: 250m, memory: 512Mi }
+  limits: { memory: 768Mi }                   # no CPU limit: throttling a JVM hurts latency more than it protects
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  minAvailable: 1                             # a node drain or upgrade never takes the last replica
+
+# Ingress-only policy: the pod accepts traffic from these apps (same namespace), from Prometheus, and nothing else.
+networkPolicy:
+  enabled: true
+  allowFromApps: []                           # e.g. [api-gateway]
+  allowFromNamespaces: []                     # e.g. [ingress-nginx] for the gateway
+
+serviceMonitor:
+  enabled: true
+  interval: 15s
+
+ingress:
+  enabled: false
+  className: nginx
+  host: tourledger.example.com
+  tlsSecret: ""
+
+terminationGracePeriodSeconds: 45             # > preStop + Spring's graceful shutdown (20 s per phase)

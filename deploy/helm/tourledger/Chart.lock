@@ -1,0 +1,21 @@
+dependencies:
+- name: tourledger-service
+  repository: file://../tourledger-service
+  version: 0.1.0
+- name: tourledger-service
+  repository: file://../tourledger-service
+  version: 0.1.0
+- name: tourledger-service
+  repository: file://../tourledger-service
+  version: 0.1.0
+- name: tourledger-service
+  repository: file://../tourledger-service
+  version: 0.1.0
+- name: tourledger-service
+  repository: file://../tourledger-service
+  version: 0.1.0
+- name: tourledger-service
+  repository: file://../tourledger-service
+  version: 0.1.0
+digest: sha256:e3d68d2e536f378b72afa49023b8c5e900c2907b42d2e8da7c79289c1444c16e
+generated: "2026-12-07T04:45:28.171957788Z"

@@ -1,0 +1,8 @@
+TourLedger {{ .Chart.AppVersion }} is installing in namespace {{ .Release.Namespace }}.
+
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/booking-service
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/part-of=tourledger
+{{- if (index .Values "api-gateway").ingress.enabled }}
+
+API: http{{ if (index .Values "api-gateway").ingress.tlsSecret }}s{{ end }}://{{ (index .Values "api-gateway").ingress.host }}/api
+{{- end }}

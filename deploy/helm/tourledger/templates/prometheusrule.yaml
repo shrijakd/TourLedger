@@ -1,0 +1,13 @@
+{{- if .Values.alerts.enabled }}
+# The same rules Prometheus loads in docker compose. files/alerts.yml is a copy of
+# infra/observability/prometheus/alerts.yml (Helm cannot read outside the chart); CI fails if the two differ.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tourledger-alerts
+  labels:
+    app.kubernetes.io/part-of: tourledger
+    {{- with .Values.global.prometheusSelectorLabels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  groups: {{- (.Files.Get "files/alerts.yml" | fromYaml).groups | toYaml | nindent 4 }}
+{{- end }}

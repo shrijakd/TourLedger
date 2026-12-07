@@ -1,0 +1,32 @@
+{{- if .Values.networkPolicy.enabled }}
+# Ingress allow-list. Only the callers in the service map may open the HTTP port; Prometheus may scrape it.
+# Egress stays open: the services reach Postgres, Kafka, Schema Registry, the collector and DNS, and a
+# default-deny egress policy would duplicate the platform's addresses here for little gain (see ADR-0021).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "svc.name" . }}
+  labels: {{- include "svc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "svc.selector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: http
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.global.monitoringNamespace }}
+        {{- range .Values.networkPolicy.allowFromApps }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ . }}
+              app.kubernetes.io/part-of: tourledger
+        {{- end }}
+        {{- range .Values.networkPolicy.allowFromNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+{{- end }}

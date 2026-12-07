@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "svc.name" . }}
+  labels: {{- include "svc.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0                       # capacity never drops during a rollout
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "svc.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "svc.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "svc.name" . }}
+      automountServiceAccountToken: false     # the services never call the Kubernetes API
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "svc.selector" . | nindent 14 }}
+      containers:
+        - name: app
+          image: {{ include "svc.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+          env:
+            - { name: SERVER_PORT, value: {{ .Values.port | quote }} }
+            - { name: JAVA_TOOL_OPTIONS, value: {{ .Values.javaOpts | quote }} }
+            - { name: KAFKA_BOOTSTRAP_SERVERS, value: {{ .Values.global.kafkaBootstrap | quote }} }
+            - { name: SCHEMA_REGISTRY_URL, value: {{ .Values.global.schemaRegistryUrl | quote }} }
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ .Values.global.otlpEndpoint | quote }} }
+            - { name: OTEL_TRACES_EXPORT_ENABLED, value: {{ .Values.global.tracesExportEnabled | quote }} }
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ tpl (toString $v) $ | quote }}
+            {{- end }}
+            {{- range $k, $v := .Values.secretEnv }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef: { name: {{ $v.secret }}, key: {{ $v.key }} }
+            {{- end }}
+          # Startup gives Flyway and the Kafka consumers time; liveness only restarts a wedged JVM; readiness takes
+          # the pod out of the Service while it cannot serve (Spring flips it to OUT_OF_SERVICE on shutdown).
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 36                # 3 minutes
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          lifecycle:
+            # Endpoint removal propagates to kube-proxy and the ingress asynchronously; keep serving for a few
+            # seconds after SIGTERM is scheduled so no request is sent to a pod that already stopped listening.
+            preStop:
+              sleep: { seconds: 10 }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }    # JVM temp files with a read-only root filesystem
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 128Mi }

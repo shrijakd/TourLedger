@@ -1,0 +1,103 @@
+# TourLedger on Kubernetes. Defaults match deploy/k8s/platform (install that first; see deploy/README.md).
+# Override per environment with -f my-env.yaml (registry, image tag, hosts, Keycloak issuer).
+global:
+  imageRegistry: ghcr.io/your-github-user       # CI pushes ghcr.io/<owner>/tourledger-<service>:<git sha>
+  imageTag: ""                                  # set to the commit SHA on deploy; empty = chart appVersion
+  kafkaBootstrap: tourledger-kafka-bootstrap:9092
+  schemaRegistryUrl: http://schema-registry:8081
+  postgresHost: tourledger-pg-rw                # CloudNativePG read-write Service (always the primary)
+  otlpEndpoint: http://otel-collector.monitoring:4318
+  tracesExportEnabled: true
+  monitoringNamespace: monitoring
+  prometheusSelectorLabels:
+    release: kube-prometheus-stack
+  keycloak:
+    issuer: https://auth.tourledger.example.com/realms/tourledger          # must equal the "iss" in the tokens
+    jwks: http://keycloak-service:8080/realms/tourledger/protocol/openid-connect/certs   # in-cluster
+
+alerts:
+  enabled: true
+
+# ---- One block per service. Database credentials come from the basic-auth Secrets that deploy/k8s/platform
+# creates for the CloudNativePG managed roles (<service>-db: username, password).
+booking-service:
+  name: booking-service
+  port: 8101
+  env:
+    BOOKING_DB_URL: "jdbc:postgresql://{{ .Values.global.postgresHost }}:5432/booking_db"
+    SUPPLIER_BASE_URL: http://supplier-service:8102
+  secretEnv:
+    BOOKING_DB_USER: { secret: booking-db, key: username }
+    BOOKING_DB_PASSWORD: { secret: booking-db, key: password }
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 6 }
+  networkPolicy:
+    allowFromApps: [api-gateway]
+
+supplier-service:
+  name: supplier-service
+  port: 8102
+  env:
+    DB_URL: "jdbc:postgresql://{{ .Values.global.postgresHost }}:5432/supplier_db"
+  secretEnv:
+    DB_USER: { secret: supplier-db, key: username }
+    DB_PASSWORD: { secret: supplier-db, key: password }
+  networkPolicy:
+    allowFromApps: [booking-service]
+
+payment-service:
+  name: payment-service
+  port: 8103
+  env:
+    PAYMENT_DB_URL: "jdbc:postgresql://{{ .Values.global.postgresHost }}:5432/payment_db"
+  secretEnv:
+    PAYMENT_DB_USER: { secret: payment-db, key: username }
+    PAYMENT_DB_PASSWORD: { secret: payment-db, key: password }
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 6 }
+  networkPolicy:
+    allowFromApps: [api-gateway, ledger-service]
+
+ledger-service:
+  name: ledger-service
+  port: 8104
+  env:
+    LEDGER_DB_URL: "jdbc:postgresql://{{ .Values.global.postgresHost }}:5432/ledger_db"
+    PAYMENT_SERVICE_URL: http://payment-service:8103
+  secretEnv:
+    LEDGER_DB_USER: { secret: ledger-db, key: username }
+    LEDGER_DB_PASSWORD: { secret: ledger-db, key: password }
+  networkPolicy:
+    allowFromApps: [api-gateway]
+
+notification-service:
+  name: notification-service
+  port: 8105
+  replicas: 2
+  env:
+    NOTIFICATION_DB_URL: "jdbc:postgresql://{{ .Values.global.postgresHost }}:5432/notification_db"
+    NOTIFICATION_EMAIL_TRANSPORT: log           # smtp + SMTP_* (secretEnv) for a real mail relay
+  secretEnv:
+    NOTIFICATION_DB_USER: { secret: notification-db, key: username }
+    NOTIFICATION_DB_PASSWORD: { secret: notification-db, key: password }
+  networkPolicy:
+    allowFromApps: []                           # consumes Kafka only; nothing calls it
+
+api-gateway:
+  name: api-gateway
+  port: 8080
+  env:
+    KEYCLOAK_ISSUER: "{{ .Values.global.keycloak.issuer }}"
+    KEYCLOAK_JWKS: "{{ .Values.global.keycloak.jwks }}"
+    REDIS_HOST: redis
+    BOOKING_SERVICE_URL: http://booking-service:8101
+    PAYMENT_SERVICE_URL: http://payment-service:8103
+    LEDGER_SERVICE_URL: http://ledger-service:8104
+  resources:
+    requests: { cpu: 250m, memory: 384Mi }
+    limits: { memory: 512Mi }
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 4 }
+  networkPolicy:
+    allowFromNamespaces: [ingress-nginx]
+  ingress:
+    enabled: true
+    host: api.tourledger.example.com
+    tlsSecret: tourledger-api-tls

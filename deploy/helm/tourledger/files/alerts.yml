@@ -1,0 +1,112 @@
+# Alert rules (ADR-0019). Each one answers "is money or a customer affected?", not "is a CPU busy?".
+#   severity=page    a human acts now (money at risk, customers waiting, a guarantee is broken)
+#   severity=ticket  someone looks today (nothing is lost, but it will not fix itself)
+# Every rule names its runbook in the annotation; thresholds are starting points to tune with real traffic.
+groups:
+  - name: tourledger-bookings
+    rules:
+      - alert: SagaNeedsAttention
+        expr: max by (application) (tourledger_sagas{status="NEEDS_ATTENTION"}) > 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $value }} booking saga(s) parked in NEEDS_ATTENTION"
+          description: "Compensation or cancellation could not finish (supplier releases keep failing). Inventory or customer money may be stuck. GET /api/v1/admin/sagas/needs-attention, fix the cause, POST /api/v1/admin/sagas/{sagaId}/retry-compensation."
+
+      - alert: BookingWaitingTooLong
+        expr: max by (application) (tourledger_sagas_oldest_pending_age_seconds) > 300
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "A customer has waited {{ $value | humanizeDuration }} for a booking answer"
+          description: "The oldest saga on the forward path is older than 5 minutes. Usually the PSP or a supplier: check tourledger_psp_calls and http_client_requests by client, then the saga's lastError."
+
+      - alert: SagaRunnersStalled
+        expr: max by (application) (tourledger_sagas_overdue_seconds) > 120
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "Sagas are {{ $value | humanizeDuration }} past their next attempt"
+          description: "Nobody is picking up due sagas: every booking-service instance is down, stuck, or cannot reach its database."
+
+      - alert: BookingSloBurn
+        expr: |
+          (
+            1 - sum(rate(tourledger_saga_duration_seconds_bucket{le="60.0"}[30m]))
+                / sum(rate(tourledger_saga_duration_seconds_count[30m]))
+          ) > 0.05
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of bookings took longer than 60 s to get a final answer"
+          description: "SLO: 99% of bookings CONFIRMED or FAILED within 60 s. Above 5% for 10 minutes burns the monthly error budget fast. See the per-step latency panel."
+
+  - name: tourledger-money
+    rules:
+      - alert: PaymentOutcomeUnknown
+        expr: max by (application, kind) (tourledger_payments_pending_oldest_age_seconds) > 300
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: "A {{ $labels.kind }} has had no final PSP answer for {{ $value | humanizeDuration }}"
+          description: "The PSP keeps answering 'unknown' (timeouts, 5xx). The payment is retried by lookup forever and will not double-charge, but the booking waits. Check the PSP status page and tourledger_psp_calls{outcome=\"unknown\"}."
+
+      - alert: ReconciliationDiscrepancies
+        expr: max(tourledger_ledger_reconciliation_discrepancies) > 0
+        for: 0m
+        labels: { severity: page }
+        annotations:
+          summary: "Ledger and PSP disagree: {{ $value }} discrepancy(ies) in the last reconciliation"
+          description: "GET /api/v1/reconciliations/{date} (ledger-service) lists them. Real money is unaccounted for; finance must be told."
+
+      - alert: ReconciliationNotRunning
+        expr: max(tourledger_ledger_reconciliation_runs) == 1 and max(tourledger_ledger_reconciliation_age_seconds) > 26 * 3600
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "No reconciliation for {{ $value | humanizeDuration }}"
+          description: "The daily job did not run. A check that silently stops is as bad as one that fails."
+
+  - name: tourledger-messaging
+    rules:
+      - alert: DeadLettersParked
+        expr: sum by (application) (tourledger_dead_letters_parked) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value }} message(s) parked in {{ $labels.application }}'s dead-letter table"
+          description: "Each one is an event that has not taken effect yet (a ledger entry, a notification, a saga reply). GET /api/v1/admin/dead-letters, fix, then replay or discard."
+
+      - alert: NotificationsFailed
+        expr: max(tourledger_notifications{status="FAILED"}) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value }} customer notification(s) gave up after all retries"
+          description: "Customers were not told about their booking. Check the SMTP relay and the recipient addresses."
+
+  - name: tourledger-platform
+    rules:
+      - alert: ServiceDown
+        expr: up{job="tourledger"} == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.service }} is not answering scrapes"
+
+      - alert: RateLimiterDisabled
+        expr: min(tourledger_gateway_rate_limiter_redis_up) == 0
+        for: 2m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Gateway rate limiting is OFF: Redis is unreachable"
+          description: "The limiter fails open (ADR-0017): customers are unaffected, but one agency's script can now flood the suppliers. Restore Redis."
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / sum by (application) (rate(http_server_requests_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.application }}: {{ $value | humanizePercentage }} of requests fail with 5xx"

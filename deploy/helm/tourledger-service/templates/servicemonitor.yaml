@@ -1,0 +1,21 @@
+{{- if .Values.serviceMonitor.enabled }}
+# Same series as the compose Prometheus: job="tourledger" (jobLabel reads that label from the Service) and the service name
+# as "service", so the alert rules and the Grafana dashboard work unchanged.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "svc.name" . }}
+  labels: {{- include "svc.labels" . | nindent 4 }}
+    {{- with .Values.global.prometheusSelectorLabels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  jobLabel: tourledger.io/scrape-job
+  selector:
+    matchLabels: {{- include "svc.selector" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: {{ .Values.serviceMonitor.interval }}
+      relabelings:
+        - targetLabel: service
+          replacement: {{ include "svc.name" . }}
+{{- end }}

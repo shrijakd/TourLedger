@@ -1,0 +1,8 @@
+apiVersion: v2
+name: tourledger-service
+description: >
+  One TourLedger Spring Boot service: Deployment, Service, probes, autoscaling, disruption budget, NetworkPolicy,
+  ServiceMonitor and (for the gateway) Ingress. The umbrella chart `tourledger` uses it six times, once per service.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
