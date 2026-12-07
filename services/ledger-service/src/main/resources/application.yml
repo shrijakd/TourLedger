@@ -1,0 +1,102 @@
+server:
+  port: ${SERVER_PORT:8104}
+  shutdown: graceful
+
+spring:
+  application:
+    name: ledger-service
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${LEDGER_DB_URL:jdbc:postgresql://localhost:5432/ledger_db}
+    username: ${LEDGER_DB_USER:ledger}
+    password: ${LEDGER_DB_PASSWORD:ledger}
+    hikari:
+      maximum-pool-size: 10
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092,localhost:29092,localhost:39092}
+    consumer:
+      group-id: ledger-service
+      auto-offset-reset: earliest           # a new ledger replays every retained event (idempotent by source key)
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer   # decoded in the adapter
+      isolation-level: read-committed
+    producer:                               # forwards failed events to retry / DLT topics
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+    listener:
+      concurrency: 3
+  mvc:
+    problemdetails:
+      enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+tourledger:
+  ledger:
+    reporting-currency: EUR
+    payment-service:
+      base-url: ${PAYMENT_SERVICE_URL:http://localhost:8103}
+      timeout: 5s
+    jobs:
+      enabled: true
+      payout-cron: "0 0 6 * * MON-FRI"        # UTC; value dates still follow each supplier's calendar
+      reconciliation-cron: "0 15 2 * * *"     # UTC; reconciles yesterday
+    retry:                                    # non-blocking retry topics: 1 s, 10 s, 60 s, then DLT
+      attempts: 4
+      delay-ms: 1000
+      multiplier: 10
+      max-delay-ms: 60000
+  topics:
+    booking-events: tourledger.booking.events   # consumed
+    payment-events: tourledger.payment.events   # consumed
+    ledger-events: tourledger.ledger.events     # produced (outbox)
+  kafka:
+    partitions: 12
+    replication-factor: 3
+  outbox:
+    enabled: true
+    schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+    auto-register-schemas: true
+    retention: 7d
+  # Working calendars of supplier countries: payouts are value-dated on THEIR working days.
+  calendars:
+    FR:
+      weekend: [SATURDAY, SUNDAY]
+      holidays: [2026-01-01, 2026-04-06, 2026-05-01, 2026-05-08, 2026-05-14, 2026-05-25, 2026-07-14, 2026-08-15,
+                 2026-11-01, 2026-11-11, 2026-12-25,
+                 2027-01-01, 2027-03-29, 2027-05-01, 2027-05-06, 2027-05-08, 2027-05-17, 2027-07-14, 2027-08-15,
+                 2027-11-01, 2027-11-11, 2027-12-25]
+    BE:
+      weekend: [SATURDAY, SUNDAY]
+      holidays: [2026-01-01, 2026-04-06, 2026-05-01, 2026-05-14, 2026-05-25, 2026-07-21, 2026-08-15, 2026-11-01,
+                 2026-11-11, 2026-12-25,
+                 2027-01-01, 2027-03-29, 2027-05-01, 2027-05-06, 2027-05-17, 2027-07-21, 2027-08-15, 2027-11-01,
+                 2027-11-11, 2027-12-25]
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  info:
+    env:
+      enabled: true
+
+info:
+  service:
+    description: Double-entry ledger (append-only, DB-enforced balance), supplier payouts on working days, daily reconciliation.
