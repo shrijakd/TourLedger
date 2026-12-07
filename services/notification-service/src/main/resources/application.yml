@@ -1,0 +1,96 @@
+server:
+  port: ${SERVER_PORT:8105}
+  shutdown: graceful
+
+spring:
+  application:
+    name: notification-service
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${NOTIFICATION_DB_URL:jdbc:postgresql://localhost:5432/notification_db}
+    username: ${NOTIFICATION_DB_USER:notification}
+    password: ${NOTIFICATION_DB_PASSWORD:notification}
+    hikari:
+      maximum-pool-size: 10
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092,localhost:29092,localhost:39092}
+    consumer:
+      group-id: notification-service
+      auto-offset-reset: earliest           # a new consumer group starts from the oldest retained event
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer   # decoded in the adapter
+      isolation-level: read-committed       # never see aborted transactional writes
+      properties:
+        max.poll.interval.ms: 300000
+    producer:                               # used to forward messages to retry / DLT topics
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+    listener:
+      concurrency: 3                        # 3 consumers per instance; partitions (12) cap total parallelism
+  mvc:
+    problemdetails:
+      enabled: true
+  mail:                                     # used when tourledger.notification.email.transport=smtp
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}                 # Mailpit in compose; UI on http://localhost:8025
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      "[mail.smtp.connectiontimeout]": 2000 # JavaMail waits FOREVER by default: one hung SMTP server would
+      "[mail.smtp.timeout]": 5000           # stall the dispatcher. Fail fast; the notification is retried.
+      "[mail.smtp.writetimeout]": 5000
+      "[mail.smtp.auth]": ${SMTP_AUTH:false}
+      "[mail.smtp.starttls.enable]": ${SMTP_STARTTLS:false}
+
+tourledger:
+  messaging:
+    processed-events:
+      retention: 30d          # dedupe markers outlive Kafka retention, retry topics and DLT replays (ADR-0013)
+  kafka:
+    partitions: 12                          # retry/DLT topics mirror the source topic's partition count
+    replication-factor: 3
+  notification:
+    schema-registry-url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+    topics:
+      booking-events: tourledger.booking.events
+    retry:                                  # non-blocking retry topics: 1 s, 10 s, 60 s, then DLT
+      attempts: 4
+      delay-ms: 1000
+      multiplier: 10
+      max-delay-ms: 60000
+    max-send-attempts: 5
+    dispatch-interval: 1s
+    email:
+      transport: ${NOTIFICATION_EMAIL_TRANSPORT:log}   # log | smtp
+      from: ${NOTIFICATION_EMAIL_FROM:TourLedger <no-reply@tourledger.example>}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    mail:
+      enabled: false                        # SMTP down = notifications wait and retry; the service stays ready
+  info:
+    env:
+      enabled: true
+
+info:
+  service:
+    description: Customer notifications driven by booking events (idempotent consumer, retry topics, DLT + replay).
